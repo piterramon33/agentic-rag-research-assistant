@@ -1,0 +1,361 @@
+# Agentic RAG Research Assistant
+
+A RAG system where an agent plans the work. It breaks a hard question into sub-questions,
+sends each one to the right source (a document library, a SQL database or web search),
+checks whether what came back actually answers it, rewrites the query and retrieves again
+when it does not, and writes one answer in which every statement is cited. Hard limits on
+steps, tokens and cost stop it from running away, and a free gate keeps simple questions on
+a cheap single pass.
+
+The demo domain is clinical decision support: a library of guidelines and protocols plus a
+hospital formulary database.
+
+> [!WARNING]
+> **Not a medical device.** The bundled documents and database are **synthetic demo
+> content**, written to exercise the software. Nothing here is real clinical guidance or a
+> real formulary.
+
+## What a run looks like
+
+The question below needs two sources. The protocol knows which drug is first-line; only the
+database knows what it costs. The question never names the drug.
+
+```text
+$ agentrag research "Is the first-line vasopressor for septic shock on the hospital formulary, and what does a vial cost?" --trace
+
+- Norepinephrine is the first-line vasopressor. [1]
+- generic name: norepinephrine; drug class: vasopressor; formulary status: formulary; route:
+  intravenous; pack: 4 mg/4 mL vial; unit cost usd: 6.40; updated: 2026-10-01 [2]
+
+Sources:
+  [1] Adult Sepsis Initial Management Protocol (Synthetic Demo Protocol) (documents; protocol;
+      Example General Hospital (fictional); 2025; section: Vasopressors; SYNTHETIC DEMO)
+  [2] Hospital formulary database (Synthetic Demo Data) (database; SYNTHETIC DEMO)
+      SELECT * FROM formulary WHERE lower(generic_name) IN ('norepinephrine')
+
+Trace (numbered lines count against the step limit):
+ . gate           agent: The question has 2 parts. It asks for something only the database holds.
+ 1 plan           2 sub-question(s): q1 -> documents; q2 -> database.
+ . route      q1  q1 -> documents: The database is keyed by name, so the library must first say
+                  which item is meant.
+ 2 retrieve   q1  4 result(s) from documents
+                  query: "What is the first-line vasopressor for septic shock?"
+ 3 grade      q1  SUFFICIENT: The best result covers 56% of the sub-question's key terms.
+ 4 route      q2  q2 -> database: Look up the item the previous step identified.
+ 5 retrieve   q2  1 result(s) from database
+                  sql: SELECT * FROM formulary WHERE lower(generic_name) IN ('norepinephrine')
+ 6 grade      q2  SUFFICIENT: The query returned 1 row(s).
+ 7 synthesize     Wrote the answer from 2 answered sub-question(s)
+
+Path: agent (heuristic) | steps 7 (5 model, 2 tool) | retries 0 | tokens 0 in / 0 out | cost $0.0000
+```
+
+That output is from the offline mode, which needs no API key and quotes its evidence
+verbatim. With a Claude key the same loop runs with Claude planning, grading and writing a
+prose answer, and the trace shows tokens and dollars per step.
+
+When the first retrieval is weak, the agent rewrites the query and tries again:
+
+```text
+ 2 retrieve   q1  3 result(s) from documents
+                  query: "When should a patient on a pressor be referred to critical care"
+ 3 grade      q1  WEAK: The best result covers 39% of the sub-question's key terms.
+ 4 rewrite    q1  Retry 1 of 2: new query for documents
+                  query: "vasopressor refer referral critical care"
+ 5 retrieve   q1  4 result(s) from documents
+ 6 grade      q1  SUFFICIENT: The best result covers 100% of the sub-question's key terms.
+```
+
+## Quickstart
+
+Requires Python 3.11 or newer.
+
+```bash
+git clone https://github.com/piterramon33/agentic-rag-research-assistant.git
+cd agentic-rag-research-assistant
+python -m venv .venv
+# Windows: .venv\Scripts\activate        macOS/Linux: source .venv/bin/activate
+pip install -e ".[llm]"
+
+agentrag ingest data/sample_corpus      # index the documents
+agentrag seed-db                        # create the synthetic formulary database
+agentrag research "What is the unit cost of the first-line drug for type 2 diabetes?" --trace
+agentrag compare                        # agent vs single-pass baseline on 17 questions
+agentrag serve                          # web UI at http://127.0.0.1:8000, API docs at /docs
+```
+
+Everything above works with no API key. To put Claude in the loop:
+
+```bash
+export ANTHROPIC_API_KEY=...        # PowerShell: $env:ANTHROPIC_API_KEY = "..."
+```
+
+## How it works
+
+```mermaid
+flowchart TD
+    Q[Question] --> G{Gate: does it<br/>need the agent?}
+    G -- no --> SP[Single pass:<br/>retrieve once, answer once]
+    G -- yes --> P[Plan sub-questions]
+    P --> R[Route to a source]
+    R --> T[Retrieve:<br/>documents, database or web]
+    T --> E{Grade the evidence}
+    E -- weak, retries left --> W[Rewrite the query] --> T
+    E -- sufficient, or out of retries --> N{More<br/>sub-questions?}
+    N -- yes --> R
+    N -- no --> S[Synthesize one cited answer]
+    L[Step, token or cost<br/>limit reached] -.-> S
+```
+
+The loop is a [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) state
+machine (`agent/graph.py`) with one node per box. `agentrag graph` prints the compiled graph.
+
+| Build step | Where | What it does |
+|---|---|---|
+| 1. Tools | `agent/tools.py`, `agent/database.py` | Three sources behind one interface: hybrid document search, Tavily web search, read-only SQL |
+| 2. Sub-questions | `plan` node | The model returns a validated `Plan`: sub-questions, the source for each, and which depend on an earlier answer |
+| 3. Routing | `route` node | Uses the planned source, falls back to documents if it is unavailable, and skips a sub-question whose dependency found nothing |
+| 4. Grading and retry | `grade`, `rewrite` nodes | A `Grade` of `sufficient` or `weak`, with what is still missing. Weak evidence triggers a rewritten query, up to `max_retries` |
+| 5. Cited answer | `synthesize` node | Every evidence item is sent to Claude as a document with citations enabled, so each cited span is tied to the exact item and quote behind it |
+| 6. Limits | checked in every node | Steps, tokens and dollars, checked before each model or tool call |
+| 7. Baseline | `pipeline.py`, `compare.py` | The same retriever with one retrieval and one generation, measured on the same questions |
+
+Planning, query writing and grading use structured outputs, so each reply is a Pydantic
+object (`agent/models.py`), not text to parse.
+
+### The three sources
+
+- **Documents.** BM25 over section-aware passages, optionally fused with dense embeddings by
+  reciprocal rank fusion. Dense vectors live in memory by default, or in an embedded
+  **Qdrant** collection with `AGENTRAG_VECTOR_DB=qdrant`.
+- **Database.** SQLite, queried with a `SELECT` the model writes from the schema. Three
+  independent guards make a bad query harmless: only a single `SELECT` is accepted, the file
+  is opened read-only, and a SQLite authorizer denies everything except reading columns and
+  a short list of pure functions. A row cap and a time limit bound each query.
+- **Web.** Tavily search. **Off by default**, because every query it runs leaves the
+  machine. It needs both `--web` (or `AGENTRAG_WEB=on`) and `TAVILY_API_KEY`; a key alone
+  is not treated as consent. When it is off the planner is told so and routes around it.
+  Web results are labelled as unvetted in the answer.
+
+### Rules the agent cannot break
+
+- **A citation must point at evidence retrieved in this run.** Anything else is dropped with
+  a warning, and an answer left with no valid citation is withheld.
+- **It abstains rather than guesses.** If no sub-question finds sufficient evidence, the
+  answer says so. A sub-question that depends on a failed lookup is skipped, so the database
+  is never queried on a guess.
+- **Retrieved text is data, not instructions.** The grader and writer prompts say so, which
+  matters once web pages are in the evidence.
+
+## Limits
+
+| Limit | Default | Flag |
+|---|---|---|
+| Steps (model calls + tool calls) | 20 | `--max-steps` |
+| Tokens (input + output) | 80,000 | `--max-tokens` |
+| Cost | $0.50 | `--max-cost` |
+| Retries per sub-question | 2 | `--max-retries` |
+| Sub-questions | 4 | |
+
+Limits are checked before every call, so a run can overshoot the token or cost ceiling by at
+most the one call already in flight. One step is held back while gathering evidence so there
+is always room to write the answer.
+
+Reaching a limit never raises an error. The agent stops searching, answers from the evidence
+it already graded sufficient, and says which limit stopped it:
+
+```text
+$ agentrag research "Is the first-line vasopressor ... what does a vial cost?" --max-steps 4
+- Norepinephrine is the first-line vasopressor. [1]
+Warning: No answer was found for: "...; what does a vial cost" (Stopped by the step limit
+  before this was answered.)
+Warning: The step limit was reached, so the search stopped early. ...
+Path: agent (heuristic) | steps 4 (3 model, 1 tool) | ... | stopped by max_steps
+```
+
+If the token or cost limit is hit before the answer is written, the evidence is quoted
+verbatim instead, which costs nothing. Cost is computed from the token counts the API
+returns, priced by the model that served each call (`usage.py`). The price table is dated
+2026-11-03; a model missing from it is billed at the highest listed rate and flagged, never
+treated as free.
+
+## Using the agent only when the question needs it
+
+`--mode auto` (the default) runs a gate first. It costs nothing because it uses only local
+signals: whether the question has more than one part, whether it asks for something only the
+database or the web holds, and whether one retrieval already covers it. A one-part question
+the library covers goes down the single pass; everything else goes to the agent. `--mode
+agent` and `--mode baseline` force either path.
+
+## Measured: agent vs single-pass baseline
+
+`agentrag compare` runs 17 questions with known answers (`data/eval/questions.json`) through
+three systems: the single-pass baseline, the agent on every question, and the gated mix.
+
+**These numbers are from the offline mode**: a rule-based stand-in drives the agent and the
+baseline quotes sentences verbatim. No language model was called, so tokens and cost are
+zero. They show that the loop works and what it adds structurally. They are not a prediction
+of what Claude scores. Full report: [docs/comparison-offline.md](docs/comparison-offline.md).
+
+| System | Accuracy | Multi-hop accuracy | Steps / question | Retrieval retries | Sent to agent |
+|---|---|---|---|---|---|
+| Single pass | 41% (7/17) | 0% (0/7) | 1.7 | 0 | 0% |
+| Agent, always | 88% (15/17) | 86% (6/7) | 5.6 | 3 | 100% |
+| Gated | 88% (15/17) | 86% (6/7) | 5.2 | 3 | 82% |
+
+| Category | Single pass | Agent | Gated |
+|---|---|---|---|
+| Single-hop | 3/3 | 3/3 | 3/3 |
+| Multi-hop, two documents | 0/3 | 3/3 | 3/3 |
+| Multi-hop, documents + database | 0/4 | 3/4 | 3/4 |
+| Database only | 0/1 | 1/1 | 1/1 |
+| Vocabulary mismatch (needs a retry) | 1/3 | 2/3 | 2/3 |
+| Out of scope (must abstain) | 3/3 | 3/3 | 3/3 |
+
+What to take from it, and what not to:
+
+- **The agent takes 3.3 times the steps of the baseline.** That is the only cost this run
+  could measure. No model was called, so there are no tokens, dollars or meaningful latency
+  to report: offline, every system answers in milliseconds. With a model, each of those
+  steps is a billed call that takes seconds, which is why the limits and the gate exist.
+- **The gate matched the agent's accuracy while keeping the single-hop questions on the
+  cheap path.** In this set only 3 of 17 questions are that simple, so the saving is small
+  here; it grows with the share of simple questions in real traffic.
+- **The single pass cannot answer the 5 database questions at all**, whatever model writes
+  its answer: it never queries the database. That part of the gap is structural.
+- **The 0/3 on two-document questions overstates the gap.** The offline baseline picks the
+  few best-matching sentences and drops the second half of a two-part question. A language
+  model reading the same retrieved passages would likely answer some of these.
+- **The offline rules and the question set were written together, so parts of this are
+  in-sample.** The stand-in's synonym table contains the very words the three
+  vocabulary-mismatch questions turn on, and its clause splitting fits how the multi-hop
+  questions are phrased. Read the vocabulary-mismatch row and the retry count as "the retry
+  loop works", not as a measure of how well queries get rewritten.
+- **The agent's two misses are real.** In one it looked up both drug classes a passage
+  mentioned instead of the preferred one. In the other the retry found the right document
+  but the stand-in quoted the wrong sentence. Both need language understanding the rules do
+  not have.
+- **Grading is by string match** on expected facts, forbidden strings and required source
+  kinds. It cannot tell a well-reasoned answer from one that happens to contain the right
+  words.
+- **17 questions over five synthetic documents is a smoke test**, not a benchmark.
+
+### Measuring it with Claude
+
+With `ANTHROPIC_API_KEY` set, the same command measures real tokens, dollars and latency:
+
+```bash
+agentrag compare --out docs/comparison-claude.md
+```
+
+This is billed. It runs 17 questions through three systems, and each agent run may spend up
+to the cost limit (default $0.50, usually far less). Lower it with `--max-cost` for a first
+run. Web search stays out of the comparison unless you pass `--web`.
+
+## HTTP API
+
+```bash
+curl -s http://127.0.0.1:8000/research \
+  -H "Content-Type: application/json" \
+  -d '{"question": "What is the unit cost of the first-line drug for type 2 diabetes?", "max_steps": 12}'
+```
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /research` | Answer with the agent. Body: `question`, optional `mode`, `max_steps`, `max_tokens`, `max_cost_usd` |
+| `POST /query` | Answer in a single pass (the baseline) |
+| `GET /documents` | List indexed sources |
+| `GET /health` | Index size and active generator |
+| `GET /` | Web UI with the sub-questions, the spend and the full trace |
+
+`/research` returns the answer with `citations`, the `plan`, each sub-question's status, the
+`trace` and `metrics` (steps, retries, tokens, cost, latency, and which limit stopped it, if
+any). A caller can tighten the limits for one question but cannot raise them past the
+server's.
+
+The server has **no authentication** and binds to `127.0.0.1` by default. Put it behind your
+own access controls before exposing it to a network.
+
+## Python API
+
+```python
+from agentrag import CorpusIndex, SinglePassRAG
+from agentrag.agent import ClaudeAgentModel, DatabaseTool, Limits, ResearchAgent, create_sample_database
+
+index = CorpusIndex()
+index.ingest("data/sample_corpus")
+database = DatabaseTool(create_sample_database())
+
+agent = ResearchAgent(SinglePassRAG(index), ClaudeAgentModel(), database=database)
+# Leave the model out to run offline: ResearchAgent(SinglePassRAG(index), database=database)
+
+answer = agent.ask("How many vials of the first-line vasopressor are stocked in the emergency department?",
+                   limits=Limits(max_steps=12, max_cost_usd=0.20))
+print(answer.text())
+print(answer.metrics.steps, answer.metrics.retries, answer.metrics.cost_usd, answer.metrics.stopped_by)
+for step in answer.trace:
+    print(step.node, step.sub_question, step.summary)
+```
+
+## Configuration
+
+Set these in the environment; `.env.example` lists them all.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | unset | Puts Claude in the loop |
+| `AGENTRAG_AGENT_MODEL` | `auto` | Who plans and grades: `auto`, `claude` or `heuristic` |
+| `AGENTRAG_GENERATOR` | `auto` | Who writes single-pass answers: `auto`, `claude` or `extractive` |
+| `AGENTRAG_MODEL` | `claude-opus-5-5` | Claude model id |
+| `AGENTRAG_PLAN_EFFORT` / `AGENTRAG_STEP_EFFORT` / `AGENTRAG_EFFORT` | `medium` / `low` / `high` | Reasoning effort for planning, for per-step calls, and for the answer |
+| `AGENTRAG_FALLBACKS` | `on` | Retry on the model's default fallback if a safety filter declines |
+| `AGENTRAG_WEB` + `TAVILY_API_KEY` | `off` | Both are needed to enable web search |
+| `AGENTRAG_WEB_DOMAINS` | unset | Comma-separated domains web search is restricted to |
+| `AGENTRAG_WEB_COST_PER_SEARCH` | `0.008` | Dollars counted per web search. An assumption: set it to the rate on your plan |
+| `AGENTRAG_PRICE_INPUT` / `AGENTRAG_PRICE_OUTPUT` | unset | Override token prices (USD per million) |
+| `AGENTRAG_EMBEDDER` | `none` | `fastembed` adds local dense retrieval (`pip install "agentrag[dense]"`) |
+| `AGENTRAG_VECTOR_DB` | `none` | `qdrant` keeps vectors in an embedded Qdrant collection (`pip install "agentrag[vector]"`) |
+
+Web search needs `pip install "agentrag[web]"`.
+
+## Privacy
+
+- Offline (no key, web off) nothing leaves the machine.
+- With Claude enabled, the question, the sub-questions and the retrieved evidence, including
+  database rows, are sent to the Anthropic API.
+- With web search enabled, the search queries are sent to Tavily. A query can contain terms
+  taken from the question or from an earlier finding.
+- **Do not put patient-identifiable information in questions** unless your agreements with
+  those providers cover it.
+- Question text is not logged; questions travel in the POST body.
+
+## Limitations
+
+- **Nothing here has been run against the live Claude or Tavily APIs.** The Claude path is
+  tested against a fake client (request shape, structured outputs, citation parsing,
+  refusals, pricing) and the web tool against a fake Tavily client. The prompts have not
+  been tuned on real model output.
+- **The offline model is a stand-in.** It splits questions only at "and" or a question
+  mark, rewrites queries from a 12-entry synonym table, and writes SQL as a `WHERE` filter
+  on values it recognizes. It exists so the loop can be run, tested and demonstrated without
+  a key.
+- **Document retrieval is lexical by default**, so it misses paraphrase unless dense
+  retrieval is enabled. The `fastembed` adapter is not covered by the tests; the Qdrant
+  index is, with a word-hashing embedder that is not semantic.
+- **Sub-questions run one after another**, even when they are independent.
+- **No conversation memory.** Each question is answered on its own.
+- **The gate is a set of rules**, not a learned classifier. It errs towards the agent.
+- **English only.**
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+96 tests, all offline: no network and no API key.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

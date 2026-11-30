@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agentrag"
+version = "0.1.0"
+description = "Agentic RAG research assistant: an agent plans sub-questions, routes each to documents, web or a database, grades the evidence, retries weak retrievals and answers with citations, under step, token and cost limits."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "piterramon33" }]
+keywords = ["rag", "agentic-rag", "langgraph", "retrieval-augmented-generation", "citations"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+]
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "pydantic>=2.7",
+    "pypdf>=5.0",
+    "langgraph>=1.0",
+]
+
+[project.optional-dependencies]
+# Claude as the planner, grader and writer. Without it the agent runs on an offline heuristic.
+llm = ["anthropic>=2.14"]
+# Web search tool. Sends sub-queries to Tavily, so it stays off unless you opt in.
+web = ["tavily-python>=0.7"]
+# Keep passage vectors in an embedded Qdrant collection instead of a Python list.
+vector = ["qdrant-client>=1.15"]
+# Local dense embeddings for semantic retrieval (needs an onnxruntime wheel for your Python).
+dense = ["fastembed>=0.8"]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+    "anthropic>=2.14",
+    "tavily-python>=0.7",
+    "qdrant-client>=1.15",
+]
+
+[project.scripts]
+agentrag = "agentrag.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentrag"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

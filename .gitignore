@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+
+# Built indexes and embedding caches (rebuild with `agentrag ingest`)
+.agentrag/
+
+# Editor and tool state
+.claude/
+.idea/
+.vscode/
+.DS_Store

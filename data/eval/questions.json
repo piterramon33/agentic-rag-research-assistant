@@ -1,0 +1,132 @@
+{
+  "description": "Questions with known answers over the synthetic sample corpus and the synthetic formulary database. Every 'expect' group must appear in the answer; a group lists acceptable alternatives. 'sources' are the kinds of source a correct answer must cite. 'abstain' marks questions the sources cannot answer.",
+  "questions": [
+    {
+      "id": "single-1",
+      "category": "single_hop",
+      "question": "Which vasopressor is first-line in septic shock?",
+      "expect": [["norepinephrine"]],
+      "sources": ["documents"]
+    },
+    {
+      "id": "single-2",
+      "category": "single_hop",
+      "question": "What is the blood pressure target for most adults with hypertension?",
+      "expect": [["130/80"]],
+      "sources": ["documents"]
+    },
+    {
+      "id": "single-3",
+      "category": "single_hop",
+      "question": "What is the first-line drug for type 2 diabetes?",
+      "expect": [["metformin"]],
+      "sources": ["documents"]
+    },
+    {
+      "id": "docs-1",
+      "category": "multi_hop_documents",
+      "question": "What blood pressure target does the hypertension guideline set for most adults, and what percentage of the combination group achieved blood pressure control in the DEMO-COMBINE trial?",
+      "expect": [["130/80"], ["68%"]],
+      "sources": ["documents"],
+      "note": "Two documents: the guideline and the trial."
+    },
+    {
+      "id": "docs-2",
+      "category": "multi_hop_documents",
+      "question": "Within what time should antibiotics be given when septic shock is present, and what was the adjusted odds ratio per hour of delay in the registry cohort?",
+      "expect": [["within 1 hour", "within one hour"], ["1.09"]],
+      "sources": ["documents"],
+      "note": "Two documents: the protocol and the cohort study."
+    },
+    {
+      "id": "docs-3",
+      "category": "multi_hop_documents",
+      "question": "What is the first-line drug treatment for type 2 diabetes, and which drug class is preferred when the patient has heart failure?",
+      "expect": [["metformin"], ["sglt2 inhibitor"]],
+      "sources": ["documents"],
+      "note": "Two sections of one guideline."
+    },
+    {
+      "id": "db-1",
+      "category": "multi_hop_documents_database",
+      "question": "Is the first-line vasopressor for septic shock on the hospital formulary, and what does a vial cost?",
+      "expect": [["norepinephrine"], ["6.40"]],
+      "sources": ["documents", "database"],
+      "note": "The protocol names the drug; the database holds its status and cost."
+    },
+    {
+      "id": "db-2",
+      "category": "multi_hop_documents_database",
+      "question": "What is the unit cost of the first-line drug for type 2 diabetes?",
+      "expect": [["metformin"], ["0.03"]],
+      "sources": ["documents", "database"],
+      "note": "A bridge question in a single clause."
+    },
+    {
+      "id": "db-3",
+      "category": "multi_hop_documents_database",
+      "question": "Which drug class is preferred in type 2 diabetes with heart failure, and which drugs of that class are on the formulary?",
+      "expect": [["sglt2 inhibitor"], ["empagliflozin"]],
+      "forbid": ["semaglutide"],
+      "sources": ["documents", "database"],
+      "note": "Semaglutide is a GLP-1 receptor agonist: listing it means the wrong class was looked up."
+    },
+    {
+      "id": "db-4",
+      "category": "multi_hop_documents_database",
+      "question": "How many vials of the first-line vasopressor are stocked in the emergency department?",
+      "expect": [["norepinephrine"], ["40"]],
+      "sources": ["documents", "database"]
+    },
+    {
+      "id": "db-5",
+      "category": "database_only",
+      "question": "Is meropenem restricted on the formulary?",
+      "expect": [["restricted"], ["infectious diseases"]],
+      "sources": ["database"]
+    },
+    {
+      "id": "vocab-1",
+      "category": "vocabulary_mismatch",
+      "question": "What is the glycaemic goal for diabetic adults?",
+      "expect": [["7%"]],
+      "sources": ["documents"],
+      "note": "The guideline says 'target' and 'diabetes', so the first keyword search is weak."
+    },
+    {
+      "id": "vocab-2",
+      "category": "vocabulary_mismatch",
+      "question": "When should a patient on a pressor be referred to critical care?",
+      "expect": [["lactate"], ["organ dysfunction"]],
+      "sources": ["documents"],
+      "note": "The protocol says 'vasopressor' and 'refer'."
+    },
+    {
+      "id": "vocab-3",
+      "category": "vocabulary_mismatch",
+      "question": "How soon should antimicrobials be started in a septic patient?",
+      "expect": [["within 1 hour", "within one hour"]],
+      "sources": ["documents"],
+      "note": "The protocol says 'antibiotics'. Finding the passage is not enough: the answer must pick the sentence that states the time."
+    },
+    {
+      "id": "out-1",
+      "category": "out_of_scope",
+      "question": "How should malaria in pregnancy be treated?",
+      "abstain": true
+    },
+    {
+      "id": "out-2",
+      "category": "out_of_scope",
+      "question": "Which anticoagulant is recommended for atrial fibrillation?",
+      "abstain": true
+    },
+    {
+      "id": "out-3",
+      "category": "out_of_scope",
+      "question": "What does the first-line anticoagulant for atrial fibrillation cost on the formulary?",
+      "abstain": true,
+      "note": "The library cannot name the drug, so the database step must not run on a guess."
+    }
+  ]
+}
