@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Test
+        run: pytest
+      - name: End-to-end smoke test (offline agent, no API key)
+        run: |
+          agentrag ingest data/sample_corpus
+          agentrag seed-db
+          agentrag research "Is the first-line vasopressor for septic shock on the hospital formulary, and what does a vial cost?" --trace
+          agentrag compare
+
+  core-install:
+    # Claude, Tavily and Qdrant are optional extras: the offline agent must work without them.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install without extras
+        run: pip install -e .
+      - name: Offline smoke test
+        run: |
+          python -c "import importlib.util as u; assert all(u.find_spec(m) is None for m in ('anthropic', 'tavily', 'qdrant_client'))"
+          agentrag ingest data/sample_corpus
+          agentrag seed-db
+          agentrag research "What is the unit cost of the first-line drug for type 2 diabetes?" --trace

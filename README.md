@@ -1,5 +1,7 @@
 # Agentic RAG Research Assistant
 
+[![CI](https://github.com/piterramon33/agentic-rag-research-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/piterramon33/agentic-rag-research-assistant/actions/workflows/ci.yml)
+
 A RAG system where an agent plans the work. It breaks a hard question into sub-questions,
 sends each one to the right source (a document library, a SQL database or web search),
 checks whether what came back actually answers it, rewrites the query and retrieves again
