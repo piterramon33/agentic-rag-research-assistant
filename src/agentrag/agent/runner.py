@@ -179,7 +179,10 @@ class ResearchAgent:
         warnings: list[str] = list(state["warnings"])
         statements, citations = self._resolve_citations(synthesis, evidence, warnings)
 
-        open_items = [r for r in state["results"] if r.status != "answered"]
+        # Branches of one wave finish in any order; report sub-questions in plan order.
+        order = {sub.id: n for n, sub in enumerate(state["plan"].sub_questions)} if state["plan"] else {}
+        results = sorted(state["results"], key=lambda r: order.get(r.id, len(order)))
+        open_items = [r for r in results if r.status != "answered"]
         abstained = synthesis.abstained or not citations
         if abstained:
             explanation = "".join(s.text for s in synthesis.statements).strip() if synthesis.abstained else ""
@@ -214,7 +217,7 @@ class ResearchAgent:
             abstained=abstained,
             warnings=warnings,
             plan=state["plan"],
-            sub_questions=state["results"],
+            sub_questions=results,
             trace=state["trace"],
             metrics=Metrics(
                 steps=state["steps"],

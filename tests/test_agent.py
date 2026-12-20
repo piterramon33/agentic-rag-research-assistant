@@ -322,6 +322,78 @@ def test_claude_model_drives_the_loop_and_every_call_is_priced(rag, database):
     assert "database row" in documents[-1]["context"]
 
 
+TWO_PART = (
+    "What blood pressure target does the hypertension guideline set for most adults, and what "
+    "percentage of the combination group achieved blood pressure control in the DEMO-COMBINE trial?"
+)
+
+
+def slow_grader(spans):
+    """A grade that takes a while and records when it ran, to see whether branches overlap."""
+    import threading
+    import time
+
+    def grade(self, sub_question, call, evidence):
+        start = time.perf_counter()
+        time.sleep(0.3)
+        spans.append((sub_question.id, start, time.perf_counter(), threading.get_ident()))
+        return HeuristicAgentModel.grade(self, sub_question, call, evidence)[0], CALL_USAGE
+
+    return grade
+
+
+def test_independent_sub_questions_run_in_parallel(rag, database):
+    spans = []
+    answer = metered_agent(rag, database, grade=slow_grader(spans)).research(TWO_PART)
+
+    first, second = answer.plan.sub_questions
+    assert not first.depends_on and not second.depends_on
+    # Both sub-questions were graded at the same time, on different threads.
+    (_, a_start, a_end, a_thread), (_, b_start, b_end, b_thread) = sorted(spans, key=lambda s: s[1])
+    assert b_start < a_end and a_thread != b_thread
+    # Both ran in the first wave, and results come back in plan order whatever finished first.
+    assert {step.wave for step in answer.trace if step.sub_question} == {1}
+    assert [r.id for r in answer.sub_questions] == ["q1", "q2"]
+    assert all(r.status == "answered" for r in answer.sub_questions)
+    assert "130/80" in answer.text() and "68%" in answer.text()
+    # Parallel branches share one budget, so the counts are the same as one at a time.
+    assert answer.metrics.steps == answer.metrics.model_calls + answer.metrics.tool_calls
+    assert answer.metrics.model_calls == 4 and answer.metrics.cost_usd == pytest.approx(4 * CALL_USAGE.cost_usd)
+
+    from agentrag.agent.report import format_trace
+    assert "-- wave 1: q1, q2 in parallel" in format_trace(answer.trace)
+
+
+def test_max_parallel_one_runs_sub_questions_one_after_another(rag, database):
+    spans = []
+    answer = metered_agent(rag, database, grade=slow_grader(spans)).research(
+        TWO_PART, Limits(max_parallel=1)
+    )
+    (_, _, a_end, _), (_, b_start, _, _) = sorted(spans, key=lambda s: s[1])
+    assert b_start >= a_end
+    assert [step.wave for step in answer.trace if step.node == "retrieve"] == [1, 2]
+    assert all(r.status == "answered" for r in answer.sub_questions)
+
+
+def test_dependent_sub_question_waits_for_the_one_it_needs(agent: ResearchAgent):
+    answer = agent.ask(BRIDGE, mode="agent")
+    waves = {step.sub_question: step.wave for step in answer.trace if step.node == "retrieve"}
+    assert waves == {"q1": 1, "q2": 2}
+
+
+def test_parallel_branches_cannot_both_take_the_last_step(rag, database):
+    spans = []
+    # plan (1) + two retrievals (2, 3) leaves one step before the one held for the answer:
+    # only one of the two parallel grades may take it.
+    answer = metered_agent(rag, database, grade=slow_grader(spans)).research(
+        TWO_PART, Limits(max_steps=5)
+    )
+    assert answer.metrics.stopped_by == "max_steps"
+    assert len(spans) == 1
+    assert answer.metrics.steps == 5  # plan, 2 retrievals, 1 grade, the answer
+    assert sorted(r.status for r in answer.sub_questions) == ["answered", "unresolved"]
+
+
 def test_a_retry_may_switch_to_another_source(rag, database):
     seen = {}
 

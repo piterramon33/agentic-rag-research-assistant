@@ -1,5 +1,5 @@
 {
-  "description": "Questions with known answers over the synthetic sample corpus and the synthetic formulary database. Every 'expect' group must appear in the answer; a group lists acceptable alternatives. 'sources' are the kinds of source a correct answer must cite. 'abstain' marks questions the sources cannot answer.",
+  "description": "Questions with known answers over the synthetic sample corpus and the synthetic formulary database. Every 'expect' group must appear in the answer; a group lists acceptable alternatives. 'sources' are the kinds of source a correct answer must cite. 'abstain' marks questions the sources cannot answer. 'split' is 'dev' for the questions the offline rules were written alongside, and 'held_out' for questions written afterwards and never used to change the rules.",
   "questions": [
     {
       "id": "single-1",
@@ -127,6 +127,136 @@
       "question": "What does the first-line anticoagulant for atrial fibrillation cost on the formulary?",
       "abstain": true,
       "note": "The library cannot name the drug, so the database step must not run on a guess."
+    },
+    {
+      "id": "ho-single-1",
+      "split": "held_out",
+      "category": "single_hop",
+      "question": "What mean arterial pressure should be targeted once a vasopressor is started in sepsis?",
+      "expect": [["65"]],
+      "sources": ["documents"]
+    },
+    {
+      "id": "ho-single-2",
+      "split": "held_out",
+      "category": "single_hop",
+      "question": "How much intravenous crystalloid should be given in the first 3 hours of sepsis?",
+      "expect": [["30 mL/kg"]],
+      "sources": ["documents"]
+    },
+    {
+      "id": "ho-single-3",
+      "split": "held_out",
+      "category": "single_hop",
+      "question": "Which two antihypertensive drug classes must not be combined?",
+      "expect": [["ACE inhibitor"], ["ARB", "angiotensin receptor blocker"]],
+      "sources": ["documents"]
+    },
+    {
+      "id": "ho-docs-1",
+      "split": "held_out",
+      "category": "multi_hop_documents",
+      "question": "How many adults were enrolled in the DEMO-COMBINE trial, and how many adults were in the septic shock registry cohort?",
+      "expect": [["1,200", "1200"], ["2,400", "2400"]],
+      "sources": ["documents"]
+    },
+    {
+      "id": "ho-docs-2",
+      "split": "held_out",
+      "category": "multi_hop_documents",
+      "question": "What lactate level calls for crystalloid fluid in sepsis, and how long after a change in type 2 diabetes treatment should it be reviewed?",
+      "expect": [["4 mmol/L"], ["3 months"]],
+      "sources": ["documents"]
+    },
+    {
+      "id": "ho-docs-3",
+      "split": "held_out",
+      "category": "multi_hop_documents",
+      "question": "What was the median time to antibiotics in the registry cohort, and within what time does the sepsis protocol require them when septic shock is present?",
+      "expect": [["2.1 hours"], ["within 1 hour", "within one hour"]],
+      "sources": ["documents"]
+    },
+    {
+      "id": "ho-db-1",
+      "split": "held_out",
+      "category": "multi_hop_documents_database",
+      "question": "Which drug class does the diabetes guideline prefer in chronic kidney disease, and which drugs of that class does the formulary list?",
+      "expect": [["sglt2 inhibitor"], ["empagliflozin"], ["dapagliflozin"]],
+      "forbid": ["semaglutide"],
+      "sources": ["documents", "database"]
+    },
+    {
+      "id": "ho-db-2",
+      "split": "held_out",
+      "category": "multi_hop_documents_database",
+      "question": "How many vials of the first-line vasopressor does the intensive care unit hold?",
+      "expect": [["norepinephrine"], ["60"]],
+      "sources": ["documents", "database"]
+    },
+    {
+      "id": "ho-db-3",
+      "split": "held_out",
+      "category": "multi_hop_documents_database",
+      "question": "What does a tablet of the calcium channel blocker on the formulary cost, and what blood pressure control did initial combination therapy reach in DEMO-COMBINE?",
+      "expect": [["amlodipine"], ["0.03"], ["68%"]],
+      "sources": ["documents", "database"]
+    },
+    {
+      "id": "ho-dbonly-1",
+      "split": "held_out",
+      "category": "database_only",
+      "question": "Who has to approve semaglutide, and what does one pen cost?",
+      "expect": [["endocrinology"], ["212.00", "212"]],
+      "sources": ["database"]
+    },
+    {
+      "id": "ho-dbonly-2",
+      "split": "held_out",
+      "category": "database_only",
+      "question": "Which vasopressor on the formulary is restricted, and who must approve it?",
+      "expect": [["vasopressin"], ["critical care"]],
+      "sources": ["database"]
+    },
+    {
+      "id": "ho-vocab-1",
+      "split": "held_out",
+      "category": "vocabulary_mismatch",
+      "question": "What BP goal applies to hypertensive patients aged 80 or older?",
+      "expect": [["individualize", "individualise"]],
+      "sources": ["documents"],
+      "note": "The guideline says 'target' and 'hypertension'."
+    },
+    {
+      "id": "ho-vocab-2",
+      "split": "held_out",
+      "category": "vocabulary_mismatch",
+      "question": "Which kidney labs are needed after starting an angiotensin receptor blocker?",
+      "expect": [["creatinine"], ["potassium"]],
+      "sources": ["documents"],
+      "note": "The guideline names serum creatinine and potassium, not 'kidney labs'."
+    },
+    {
+      "id": "ho-out-1",
+      "split": "held_out",
+      "category": "out_of_scope",
+      "question": "What is the first-line antibiotic for sepsis in children?",
+      "abstain": true,
+      "note": "The protocol explicitly excludes children; answering with adult guidance is wrong."
+    },
+    {
+      "id": "ho-out-2",
+      "split": "held_out",
+      "category": "out_of_scope",
+      "question": "How should hypertension be managed during pregnancy?",
+      "abstain": true
+    },
+    {
+      "id": "ho-out-3",
+      "split": "held_out",
+      "category": "out_of_scope",
+      "question": "How many vials of heparin are in stock in the emergency department?",
+      "abstain": true,
+      "note": "Heparin is not in the database."
     }
   ]
 }

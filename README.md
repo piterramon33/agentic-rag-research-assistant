@@ -82,7 +82,7 @@ pip install -e ".[llm]"
 agentrag ingest data/sample_corpus      # index the documents
 agentrag seed-db                        # create the synthetic formulary database
 agentrag research "What is the unit cost of the first-line drug for type 2 diabetes?" --trace
-agentrag compare                        # agent vs single-pass baseline on 17 questions
+agentrag compare                        # agent vs single-pass baseline on 33 questions
 agentrag serve                          # web UI at http://127.0.0.1:8000, API docs at /docs
 ```
 
@@ -99,24 +99,46 @@ flowchart TD
     Q[Question] --> G{Gate: does it<br/>need the agent?}
     G -- no --> SP[Single pass:<br/>retrieve once, answer once]
     G -- yes --> P[Plan sub-questions]
-    P --> R[Route to a source]
-    R --> T[Retrieve:<br/>documents, database or web]
-    T --> E{Grade the evidence}
-    E -- weak, retries left --> W[Rewrite the query] --> T
-    E -- sufficient, or out of retries --> N{More<br/>sub-questions?}
-    N -- yes --> R
-    N -- no --> S[Synthesize one cited answer]
+    P --> D{Schedule: which<br/>sub-questions are ready?}
+    D -- "one branch each, in parallel" --> R
+    subgraph solve [solve: one per sub-question]
+        R[Route to a source] --> T[Retrieve:<br/>documents, database or web]
+        T --> E{Grade the evidence}
+        E -- weak, retries left --> W[Rewrite the query] --> T
+    end
+    E -- sufficient, or out of retries --> D
+    D -- nothing left --> S[Synthesize one cited answer]
     L[Step, token or cost<br/>limit reached] -.-> S
 ```
 
 The loop is a [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) state
-machine (`agent/graph.py`) with one node per box. `agentrag graph` prints the compiled graph.
+machine (`agent/graph.py`) with one node per box. `agentrag graph` prints the compiled graph,
+with the per-sub-question `solve` graph expanded.
+
+**Independent sub-questions run in parallel.** After planning, `schedule` sends every
+sub-question whose dependencies are answered to its own `solve` branch at the same time, a
+"wave". A sub-question that needs an earlier answer ("what does *that drug* cost") waits for
+the next wave, and one whose dependency found nothing is skipped. With a model in the loop,
+where each branch spends most of its time waiting on the API, a wave takes as long as its
+slowest branch instead of the sum of all of them. That is a design property: no latency has
+been measured with a model yet. `--max-parallel 1` runs them one at a time. The trace marks
+each step with its wave:
+
+```text
+    -- wave 1: q1, q2 in parallel
+ . route      q1  q1 -> documents: Clinical content the library should cover.
+ 2 retrieve   q1  4 result(s) from documents
+ 3 grade      q1  SUFFICIENT: The best result covers 62% of the sub-question's key terms.
+ . route      q2  q2 -> documents: Clinical content the library should cover.
+ 4 retrieve   q2  4 result(s) from documents
+ 5 grade      q2  SUFFICIENT: The best result covers 86% of the sub-question's key terms.
+```
 
 | Build step | Where | What it does |
 |---|---|---|
 | 1. Tools | `agent/tools.py`, `agent/database.py` | Three sources behind one interface: hybrid document search, Tavily web search, read-only SQL |
 | 2. Sub-questions | `plan` node | The model returns a validated `Plan`: sub-questions, the source for each, and which depend on an earlier answer |
-| 3. Routing | `route` node | Uses the planned source, falls back to documents if it is unavailable, and skips a sub-question whose dependency found nothing |
+| 3. Routing | `schedule`, `route` nodes | Uses the planned source and falls back to documents if it is unavailable. Runs independent sub-questions in parallel, holds back one that needs an earlier answer, and skips one whose dependency found nothing |
 | 4. Grading and retry | `grade`, `rewrite` nodes | A `Grade` of `sufficient` or `weak`, with what is still missing. Weak evidence triggers a rewritten query, up to `max_retries` |
 | 5. Cited answer | `synthesize` node | Every evidence item is sent to Claude as a document with citations enabled, so each cited span is tied to the exact item and quote behind it |
 | 6. Limits | checked in every node | Steps, tokens and dollars, checked before each model or tool call |
@@ -158,10 +180,13 @@ object (`agent/models.py`), not text to parse.
 | Cost | $0.50 | `--max-cost` |
 | Retries per sub-question | 2 | `--max-retries` |
 | Sub-questions | 4 | |
+| Sub-questions worked on at once | 4 | `--max-parallel` |
 
-Limits are checked before every call, so a run can overshoot the token or cost ceiling by at
-most the one call already in flight. One step is held back while gathering evidence so there
-is always room to write the answer.
+Limits are checked before every call. All parallel branches draw on one shared budget, and a
+step is claimed under a lock, so two branches can never both take the last one. Tokens and
+dollars are only known after a call returns, so a run can overshoot the token or cost ceiling
+by at most one call per branch in flight. One step is held back while gathering evidence so
+there is always room to write the answer.
 
 Reaching a limit never raises an error. The agent stops searching, answers from the evidence
 it already graded sufficient, and says which limit stopped it:
@@ -191,7 +216,7 @@ agent` and `--mode baseline` force either path.
 
 ## Measured: agent vs single-pass baseline
 
-`agentrag compare` runs 17 questions with known answers (`data/eval/questions.json`) through
+`agentrag compare` runs 33 questions with known answers (`data/eval/questions.json`) through
 three systems: the single-pass baseline, the agent on every question, and the gated mix.
 
 **These numbers are from the offline mode**: a rule-based stand-in drives the agent and the
@@ -199,48 +224,70 @@ baseline quotes sentences verbatim. No language model was called, so tokens and 
 zero. They show that the loop works and what it adds structurally. They are not a prediction
 of what Claude scores. Full report: [docs/comparison-offline.md](docs/comparison-offline.md).
 
-| System | Accuracy | Multi-hop accuracy | Steps / question | Retrieval retries | Sent to agent |
-|---|---|---|---|---|---|
-| Single pass | 41% (7/17) | 0% (0/7) | 1.7 | 0 | 0% |
-| Agent, always | 88% (15/17) | 86% (6/7) | 5.6 | 3 | 100% |
-| Gated | 88% (15/17) | 86% (6/7) | 5.2 | 3 | 82% |
+The questions come in two groups. The 17 `dev` questions were written alongside the offline
+rules. The 16 `held_out` questions were written afterwards, before the rules had ever been run
+on them, and the rules were not changed in response to the results. **Read the held-out
+column**: it is the one that says how the stand-in does on questions it was not built around.
 
-| Category | Single pass | Agent | Gated |
+| System | Held-out | Dev | All | Multi-hop | Steps / question | Retries | Sent to agent |
+|---|---|---|---|---|---|---|---|
+| Single pass | **12% (2/16)** | 41% (7/17) | 27% (9/33) | 0% (0/13) | 1.7 | 0 | 0% |
+| Agent, always | **50% (8/16)** | 88% (15/17) | 70% (23/33) | 77% (10/13) | 5.6 | 4 | 100% |
+| Gated | **50% (8/16)** | 88% (15/17) | 70% (23/33) | 77% (10/13) | 5.2 | 4 | 79% |
+
+| Category (all 33) | Single pass | Agent | Gated |
 |---|---|---|---|
-| Single-hop | 3/3 | 3/3 | 3/3 |
-| Multi-hop, two documents | 0/3 | 3/3 | 3/3 |
-| Multi-hop, documents + database | 0/4 | 3/4 | 3/4 |
-| Database only | 0/1 | 1/1 | 1/1 |
-| Vocabulary mismatch (needs a retry) | 1/3 | 2/3 | 2/3 |
-| Out of scope (must abstain) | 3/3 | 3/3 | 3/3 |
+| Single-hop | 5/6 | 5/6 | 5/6 |
+| Multi-hop, two documents | 0/6 | 6/6 | 6/6 |
+| Multi-hop, documents + database | 0/7 | 4/7 | 4/7 |
+| Database only | 0/3 | 2/3 | 2/3 |
+| Vocabulary mismatch (needs a retry) | 1/5 | 2/5 | 2/5 |
+| Out of scope (must abstain) | 3/6 | 4/6 | 4/6 |
 
 What to take from it, and what not to:
 
+- **The stand-in does not generalize well: 88% on the questions it was built with, 50% on new
+  ones.** An earlier version of this page reported only the 88%. What did hold up on new
+  questions is the part that comes from the loop rather than the rules: the agent answered all
+  three new two-document questions and the single pass none.
+- **It does not always abstain when it should.** Asked how many vials of heparin are in stock,
+  a drug the database does not hold, it lists the stock of four other drugs. That is the kind
+  of failure that matters most in this domain, and the rules cannot see it. Whether Claude's
+  grader does is the first thing to check in a live run. The other miss in that row is
+  milder: asked about sepsis in children, it quotes the protocol's "It does not cover children
+  or pregnancy", which is a fair reply but is not flagged as an abstention.
 - **The agent takes 3.3 times the steps of the baseline.** That is the only cost this run
   could measure. No model was called, so there are no tokens, dollars or meaningful latency
-  to report: offline, every system answers in milliseconds. With a model, each of those
-  steps is a billed call that takes seconds, which is why the limits and the gate exist.
-- **The gate matched the agent's accuracy while keeping the single-hop questions on the
-  cheap path.** In this set only 3 of 17 questions are that simple, so the saving is small
-  here; it grows with the share of simple questions in real traffic.
-- **The single pass cannot answer the 5 database questions at all**, whatever model writes
-  its answer: it never queries the database. That part of the gap is structural.
-- **The 0/3 on two-document questions overstates the gap.** The offline baseline picks the
+  to report. With a model, most of those steps are billed calls, which is why the limits and
+  the gate exist.
+- **The gate matched the agent's accuracy** while sending 21% of the questions down the cheap
+  path. The saving grows with the share of simple questions in real traffic.
+- **The single pass cannot answer the 10 questions that need the database**, whatever model
+  writes its answer: it never queries it. That part of the gap is structural.
+- **The 0/6 on two-document questions overstates the gap.** The offline baseline picks the
   few best-matching sentences and drops the second half of a two-part question. A language
   model reading the same retrieved passages would likely answer some of these.
-- **The offline rules and the question set were written together, so parts of this are
-  in-sample.** The stand-in's synonym table contains the very words the three
-  vocabulary-mismatch questions turn on, and its clause splitting fits how the multi-hop
-  questions are phrased. Read the vocabulary-mismatch row and the retry count as "the retry
-  loop works", not as a measure of how well queries get rewritten.
-- **The agent's two misses are real.** In one it looked up both drug classes a passage
-  mentioned instead of the preferred one. In the other the retry found the right document
-  but the stand-in quoted the wrong sentence. Both need language understanding the rules do
-  not have.
 - **Grading is by string match** on expected facts, forbidden strings and required source
   kinds. It cannot tell a well-reasoned answer from one that happens to contain the right
   words.
-- **17 questions over five synthetic documents is a smoke test**, not a benchmark.
+- **33 questions over five synthetic documents is a smoke test**, not a benchmark.
+
+### Does semantic retrieval help?
+
+It helps retrieval, but not these scores. With `AGENTRAG_EMBEDDER=fastembed`, BM25 is fused
+with local `bge-small-en-v1.5` embeddings. Two paraphrased questions whose passage BM25 does
+not return in its top 4 at all now find it, at ranks 4 and 3 (`tests/test_dense.py`):
+
+| Question | Passage that answers it | BM25 only | Hybrid |
+|---|---|---|---|
+| How soon should antimicrobials be started in a septic patient? | First Hour | not in top 4 | rank 4 |
+| Which kidney labs are needed after starting an angiotensin receptor blocker? | Monitoring | not in top 4 | rank 3 |
+
+Run end to end, the hybrid scores are identical to the table above
+([docs/comparison-offline-hybrid.md](docs/comparison-offline-hybrid.md)). The offline grader
+judges evidence by shared words, so it gives no credit to a passage that says the same thing
+in other words. A language model as the grader removes that bottleneck; whether the better
+retrieval then shows up in the answers has not been measured.
 
 ### Measuring it with Claude
 
@@ -250,7 +297,7 @@ With `ANTHROPIC_API_KEY` set, the same command measures real tokens, dollars and
 agentrag compare --out docs/comparison-claude.md
 ```
 
-This is billed. It runs 17 questions through three systems, and each agent run may spend up
+This is billed. It runs 33 questions through three systems, and each agent run may spend up
 to the cost limit (default $0.50, usually far less). Lower it with `--max-cost` for a first
 run. Web search stays out of the comparison unless you pass `--web`.
 
@@ -342,9 +389,8 @@ Web search needs `pip install "agentrag[web]"`.
   on values it recognizes. It exists so the loop can be run, tested and demonstrated without
   a key.
 - **Document retrieval is lexical by default**, so it misses paraphrase unless dense
-  retrieval is enabled. The `fastembed` adapter is not covered by the tests; the Qdrant
-  index is, with a word-hashing embedder that is not semantic.
-- **Sub-questions run one after another**, even when they are independent.
+  retrieval is enabled. The Qdrant index is tested with a word-hashing embedder, not with
+  the semantic model.
 - **No conversation memory.** Each question is answered on its own.
 - **The gate is a set of rules**, not a learned classifier. It errs towards the agent.
 - **English only.**
@@ -356,7 +402,9 @@ pip install -e ".[dev]"
 pytest
 ```
 
-96 tests, all offline: no network and no API key.
+103 tests, all offline: no network and no API key. The 3 that use the real `fastembed` model
+are skipped unless `agentrag[dense]` is installed and the model is already on disk, so CI
+skips them.
 
 ## License
 

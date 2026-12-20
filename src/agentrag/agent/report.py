@@ -17,7 +17,17 @@ def format_trace(steps: list[TraceStep]) -> str:
     """One line per trace entry. Numbered entries are the ones that count against max_steps."""
     lines: list[str] = []
     number = 0
+    # Sub-questions per wave, so a wave that ran several at once gets a header line.
+    waves: dict[int, list[str]] = {}
     for step in steps:
+        if step.wave is not None and step.sub_question and step.sub_question not in waves.setdefault(step.wave, []):
+            waves[step.wave].append(step.sub_question)
+    current_wave: int | None = None
+    for step in steps:
+        if step.wave is not None and step.wave != current_wave:
+            current_wave = step.wave
+            if len(waves[step.wave]) > 1:
+                lines.append(f"    -- wave {step.wave}: {', '.join(waves[step.wave])} in parallel")
         if step.counted:
             number += 1
             marker = f"{number:>2}"

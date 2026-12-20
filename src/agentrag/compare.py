@@ -20,6 +20,7 @@ import json
 import re
 import statistics
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -34,6 +35,9 @@ MULTI_HOP_PREFIX = "multi_hop"
 class EvalQuestion(BaseModel):
     id: str
     category: str
+    # "dev": written alongside the offline rules. "held_out": written afterwards and never
+    # used to change them, so only these say how the rules generalize.
+    split: Literal["dev", "held_out"] = "dev"
     question: str
     # Every group must be satisfied; a group is satisfied by any one of its alternatives.
     expect: list[list[str]] = Field(default_factory=list)
@@ -49,6 +53,7 @@ class EvalQuestion(BaseModel):
 class Row(BaseModel):
     question_id: str
     category: str
+    split: str = "dev"
     system: str
     correct: bool
     reason: str
@@ -69,6 +74,7 @@ class Summary(BaseModel):
     accuracy: float
     multi_hop_accuracy: float | None
     by_category: dict[str, str]
+    by_split: dict[str, str]
     steps_per_question: float
     retries: int
     agent_share: float
@@ -81,6 +87,8 @@ class Summary(BaseModel):
 class Comparison(BaseModel):
     agent_model: str
     generator: str
+    # "lexical" (BM25 only) or "hybrid" with the embedding model's name.
+    retrieval: str = "lexical"
     questions: int
     summaries: list[Summary]
     rows: list[Row]
@@ -126,8 +134,10 @@ def _share(rows: list[Row]) -> str:
 
 def _summarize(system: str, rows: list[Row]) -> Summary:
     categories: dict[str, list[Row]] = {}
+    splits: dict[str, list[Row]] = {}
     for row in rows:
         categories.setdefault(row.category, []).append(row)
+        splits.setdefault(row.split, []).append(row)
     multi_hop = [r for r in rows if r.category.startswith(MULTI_HOP_PREFIX)]
     latencies = [r.latency_s * 1000 for r in rows]
     return Summary(
@@ -136,6 +146,7 @@ def _summarize(system: str, rows: list[Row]) -> Summary:
         accuracy=sum(r.correct for r in rows) / len(rows),
         multi_hop_accuracy=sum(r.correct for r in multi_hop) / len(multi_hop) if multi_hop else None,
         by_category={name: _share(items) for name, items in categories.items()},
+        by_split={name: _share(items) for name, items in splits.items()},
         steps_per_question=statistics.fmean(r.steps for r in rows),
         retries=sum(r.retries for r in rows),
         agent_share=sum(r.path == "agent" for r in rows) / len(rows),
@@ -167,7 +178,8 @@ def run_comparison(
             m = answer.metrics
             rows.append(
                 Row(
-                    question_id=question.id, category=question.category, system=system,
+                    question_id=question.id, category=question.category, split=question.split,
+                    system=system,
                     correct=correct, reason=reason, path=answer.path, abstained=answer.abstained,
                     steps=m.steps, retries=m.retries, input_tokens=m.input_tokens,
                     output_tokens=m.output_tokens, cost_usd=m.cost_usd, latency_s=m.latency_s,
@@ -196,9 +208,11 @@ def run_comparison(
         f"{len(questions)} questions over a small synthetic corpus: treat the percentages as a "
         "smoke test, not a benchmark."
     )
+    dense = agent.rag.retriever.dense
     return Comparison(
         agent_model=agent.model.name,
         generator=agent.rag.generator.name,
+        retrieval=f"hybrid ({dense.embedder.name})" if dense is not None else "lexical",
         questions=len(questions),
         summaries=[_summarize(s, [r for r in rows if r.system == s]) for s in systems],
         rows=rows,
@@ -214,6 +228,7 @@ def to_markdown(report: Comparison) -> str:
     """The comparison as Markdown tables: totals, per category, then every question."""
     lines = [
         f"Agent model: **{report.agent_model}**. Baseline generator: **{report.generator}**. "
+        f"Document retrieval: **{report.retrieval}**. "
         f"Questions: **{report.questions}**.",
         "",
         "| System | Accuracy | Multi-hop accuracy | Steps / question | Retrieval retries | "
@@ -253,6 +268,16 @@ def to_markdown(report: Comparison) -> str:
                 f"{latency}, {cost}."
             )
 
+    splits = list(dict.fromkeys(row.split for row in report.rows))
+    if len(splits) > 1:
+        lines += ["", "Correct answers by split (held_out questions were never used to tune "
+                  "the offline rules):", ""]
+        lines.append("| Split | " + " | ".join(s.system for s in report.summaries) + " |")
+        lines.append("|---|" + "---|" * len(report.summaries))
+        for split in splits:
+            cells = " | ".join(s.by_split.get(split, "-") for s in report.summaries)
+            lines.append(f"| {split} | {cells} |")
+
     categories = list(dict.fromkeys(row.category for row in report.rows))
     lines += ["", "Correct answers by category:", ""]
     lines.append("| Category | " + " | ".join(s.system for s in report.summaries) + " |")
@@ -263,13 +288,13 @@ def to_markdown(report: Comparison) -> str:
 
     lines += [
         "", "Every question:", "",
-        "| Question | System | Result | Path | Steps | Retries | Why |",
-        "|---|---|---|---|---|---|---|",
+        "| Question | Split | System | Result | Path | Steps | Retries | Why |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for row in report.rows:
         mark = "correct" if row.correct else "WRONG"
         lines.append(
-            f"| {row.question_id} | {row.system} | {mark} | {row.path} | {row.steps} | "
+            f"| {row.question_id} | {row.split} | {row.system} | {mark} | {row.path} | {row.steps} | "
             f"{row.retries} | {row.reason} |"
         )
     if report.notes:

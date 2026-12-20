@@ -98,6 +98,7 @@ def create_app(rag: SinglePassRAG | None = None, agent: ResearchAgent | None = N
             max_tokens=min(request.max_tokens or current.limits.max_tokens, current.limits.max_tokens),
             max_cost_usd=min(request.max_cost_usd or current.limits.max_cost_usd, current.limits.max_cost_usd),
             max_retries=current.limits.max_retries,
+            max_parallel=current.limits.max_parallel,
             max_sub_questions=current.limits.max_sub_questions,
         )
         try:

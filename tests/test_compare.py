@@ -68,10 +68,11 @@ def test_comparison_measures_all_three_systems(agent: ResearchAgent):
     assert by_system["gated"].steps_per_question < by_system["agent"].steps_per_question
 
     text = to_markdown(report)
-    assert "| db-2 | single_pass | WRONG |" in text and "| db-2 | agent | correct |" in text
+    assert "| db-2 | dev | single_pass | WRONG |" in text and "| db-2 | dev | agent | correct |" in text
     # Offline numbers must never be mistaken for a language model's.
     assert "offline heuristic model, not a language model" in text
     assert "smoke test, not a benchmark" in text
+    assert "Document retrieval: **lexical**" in text
 
 
 def test_every_shipped_question_is_well_formed():
@@ -80,6 +81,10 @@ def test_every_shipped_question_is_well_formed():
     assert all(q.abstain or q.expect for q in questions)
     assert sum(q.category.startswith("multi_hop") for q in questions) >= 6
     assert any(set(q.sources) == {"documents", "database"} for q in questions)
+    # The held-out split covers every category, so it can be read on its own.
+    held_out = [q for q in questions if q.split == "held_out"]
+    assert len(held_out) >= 15
+    assert {q.category for q in held_out} == {q.category for q in questions if q.split == "dev"}
 
 
 def test_usage_is_priced_from_reported_tokens():

@@ -125,7 +125,8 @@ class Limits(BaseModel):
     """Hard ceilings for one question.
 
     A step is one model call or one tool call. Limits are checked before every call, so a
-    run can overshoot the token or cost ceiling by at most the one call already in flight.
+    run can overshoot the token or cost ceiling by at most one call per sub-question being
+    worked on at the time (one call, when they run one at a time).
     """
 
     max_steps: int = Field(default=20, ge=1)
@@ -134,6 +135,8 @@ class Limits(BaseModel):
     # Extra retrieval attempts allowed per sub-question after the first.
     max_retries: int = Field(default=2, ge=0)
     max_sub_questions: int = Field(default=4, ge=1)
+    # Independent sub-questions worked on at the same time. 1 runs them one after another.
+    max_parallel: int = Field(default=4, ge=1)
 
 
 # --- What the caller gets back -----------------------------------------------------------
@@ -154,6 +157,8 @@ class TraceStep(BaseModel):
     counted: bool = False
     usage: Usage = Field(default_factory=Usage)
     latency_s: float = 0.0
+    # Which wave of sub-questions this step belongs to. Steps of one wave ran in parallel.
+    wave: int | None = None
 
 
 class SubQuestionResult(BaseModel):

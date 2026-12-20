@@ -120,6 +120,7 @@ def _limits(args: argparse.Namespace) -> Limits:
         max_tokens=args.max_tokens or defaults.max_tokens,
         max_cost_usd=args.max_cost or defaults.max_cost_usd,
         max_retries=defaults.max_retries if args.max_retries is None else args.max_retries,
+        max_parallel=args.max_parallel or defaults.max_parallel,
     )
 
 
@@ -183,7 +184,8 @@ def _cmd_compare(args: argparse.Namespace) -> None:
 
 
 def _cmd_graph(args: argparse.Namespace) -> None:
-    print(_open_agent(args).graph.get_graph().draw_mermaid())
+    # xray expands the per-sub-question ``solve`` graph, so its retry loop is visible.
+    print(_open_agent(args).graph.get_graph(xray=True).draw_mermaid())
 
 
 def _cmd_serve(args: argparse.Namespace) -> None:
@@ -245,6 +247,8 @@ def main(argv: list[str] | None = None) -> None:
         command.add_argument("--max-tokens", type=int, help=f"tokens per question (default: {defaults.max_tokens})")
         command.add_argument("--max-cost", type=float, help=f"US dollars per question (default: {defaults.max_cost_usd})")
         command.add_argument("--max-retries", type=int, help=f"retrieval retries per sub-question (default: {defaults.max_retries})")
+        command.add_argument("--max-parallel", type=int,
+                             help=f"independent sub-questions run at once; 1 = one at a time (default: {defaults.max_parallel})")
 
     research = commands.add_parser("research", help="answer a question with the agent")
     research.add_argument("question")
