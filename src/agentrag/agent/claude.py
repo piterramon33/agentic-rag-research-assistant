@@ -175,7 +175,86 @@ def _evidence_context(item: Evidence) -> str:
     return "; ".join(details)
 
 
-class ClaudeAgentModel:
+def cited_evidence(
+    results: list[SubQuestionResult], evidence: dict[str, Evidence], limit: int
+) -> list[Evidence]:
+    """The items the grader relied on, capped so one question cannot send the library."""
+    ordered: list[Evidence] = []
+    for result in results:
+        for evidence_id in result.evidence_ids:
+            item = evidence.get(evidence_id)
+            if item is not None and item not in ordered:
+                ordered.append(item)
+    return ordered[:limit]
+
+
+def describe_results(results: list[SubQuestionResult]) -> str:
+    return "\n".join(
+        f"- {result.id} ({result.tool}): {result.text}\n  "
+        + (f"Found: {result.finding}" if result.status == "answered" else f"Nothing usable found: {result.reason}")
+        for result in results
+    )
+
+
+class PromptedAgentModel:
+    """Planning, query writing and grading, phrased once for any model with structured output.
+
+    A subclass supplies ``_structured`` (one call whose reply must match a Pydantic model),
+    the three effort settings and ``synthesize``.
+    """
+
+    plan_effort: str
+    step_effort: str
+
+    def _structured(self, system: str, user: str, output: type[Output], effort: str) -> tuple[Output, Usage]:
+        raise NotImplementedError
+
+    def plan(self, question: str, tools: list[ToolSpec], max_sub_questions: int) -> tuple[Plan, Usage]:
+        system = PLAN_SYSTEM.format(max_sub_questions=max_sub_questions, sources=_describe_tools(tools))
+        return self._structured(system, f"Question: {question}", Plan, self.plan_effort)
+
+    def formulate(
+        self,
+        question: str,
+        sub_question: SubQuestion,
+        tool: ToolSpec,
+        findings: dict[str, str],
+        attempts: list[Attempt],
+        alternatives: list[ToolSpec] | None = None,
+    ) -> tuple[ToolCall, Usage]:
+        parts = [f"Overall question: {question}", f"Sub-question {sub_question.id}: {sub_question.text}"]
+        known = [f"- {key}: {findings[key]}" for key in sub_question.depends_on if key in findings]
+        if known:
+            parts.append("What earlier steps found:\n" + "\n".join(known))
+        parts.append(f"Source to call:\n{_describe_tools([tool])}")
+        if attempts and alternatives:
+            # On a retry the model may move to another source, so it needs their descriptions
+            # (and the database schema) to write a valid call for them.
+            parts.append("Other available sources you may switch to:\n" + _describe_tools(alternatives))
+        if attempts:
+            listed = []
+            for number, attempt in enumerate(attempts, start=1):
+                call = attempt.call.sql or attempt.call.query
+                note = attempt.error or (attempt.grade.reason if attempt.grade else "no verdict")
+                missing = ", ".join(attempt.grade.missing) if attempt.grade and attempt.grade.missing else "not stated"
+                listed.append(
+                    f"{number}. [{attempt.call.tool}] {call}\n   Grader: {note}\n   Still needed: {missing}"
+                )
+            parts.append("Earlier attempts, all graded weak:\n" + "\n".join(listed))
+        return self._structured(FORMULATE_SYSTEM, "\n\n".join(parts), ToolCall, self.step_effort)
+
+    def grade(
+        self, sub_question: SubQuestion, call: ToolCall, evidence: list[Evidence]
+    ) -> tuple[Grade, Usage]:
+        user = (
+            f"Sub-question: {sub_question.text}\n"
+            f"Call that produced the evidence: [{call.tool}] {call.sql or call.query}\n\n"
+            f"Evidence:\n\n{_evidence_block(evidence)}"
+        )
+        return self._structured(GRADE_SYSTEM, user, Grade, self.step_effort)
+
+
+class ClaudeAgentModel(PromptedAgentModel):
     """Plan, write queries, grade and write with Claude."""
 
     name = "claude"
@@ -242,64 +321,12 @@ class ClaudeAgentModel:
             raise AgentModelError("The model's reply was cut off before it was complete.", usage)
         return parsed, usage
 
-    # --- the four roles -----------------------------------------------------------------
-
-    def plan(self, question: str, tools: list[ToolSpec], max_sub_questions: int) -> tuple[Plan, Usage]:
-        system = PLAN_SYSTEM.format(max_sub_questions=max_sub_questions, sources=_describe_tools(tools))
-        return self._structured(system, f"Question: {question}", Plan, self.plan_effort)
-
-    def formulate(
-        self,
-        question: str,
-        sub_question: SubQuestion,
-        tool: ToolSpec,
-        findings: dict[str, str],
-        attempts: list[Attempt],
-        alternatives: list[ToolSpec] | None = None,
-    ) -> tuple[ToolCall, Usage]:
-        parts = [f"Overall question: {question}", f"Sub-question {sub_question.id}: {sub_question.text}"]
-        known = [f"- {key}: {findings[key]}" for key in sub_question.depends_on if key in findings]
-        if known:
-            parts.append("What earlier steps found:\n" + "\n".join(known))
-        parts.append(f"Source to call:\n{_describe_tools([tool])}")
-        if attempts and alternatives:
-            # On a retry the model may move to another source, so it needs their descriptions
-            # (and the database schema) to write a valid call for them.
-            parts.append("Other available sources you may switch to:\n" + _describe_tools(alternatives))
-        if attempts:
-            listed = []
-            for number, attempt in enumerate(attempts, start=1):
-                call = attempt.call.sql or attempt.call.query
-                note = attempt.error or (attempt.grade.reason if attempt.grade else "no verdict")
-                missing = ", ".join(attempt.grade.missing) if attempt.grade and attempt.grade.missing else "not stated"
-                listed.append(
-                    f"{number}. [{attempt.call.tool}] {call}\n   Grader: {note}\n   Still needed: {missing}"
-                )
-            parts.append("Earlier attempts, all graded weak:\n" + "\n".join(listed))
-        return self._structured(FORMULATE_SYSTEM, "\n\n".join(parts), ToolCall, self.step_effort)
-
-    def grade(
-        self, sub_question: SubQuestion, call: ToolCall, evidence: list[Evidence]
-    ) -> tuple[Grade, Usage]:
-        user = (
-            f"Sub-question: {sub_question.text}\n"
-            f"Call that produced the evidence: [{call.tool}] {call.sql or call.query}\n\n"
-            f"Evidence:\n\n{_evidence_block(evidence)}"
-        )
-        return self._structured(GRADE_SYSTEM, user, Grade, self.step_effort)
+    # --- writing the answer ---------------------------------------------------------------
 
     def synthesize(
         self, question: str, results: list[SubQuestionResult], evidence: dict[str, Evidence]
     ) -> tuple[Synthesis, Usage]:
-        # Send the items the grader relied on, capped so one question cannot send the library.
-        ordered: list[Evidence] = []
-        for result in results:
-            for evidence_id in result.evidence_ids:
-                item = evidence.get(evidence_id)
-                if item is not None and item not in ordered:
-                    ordered.append(item)
-        ordered = ordered[: self.max_evidence]
-
+        ordered = cited_evidence(results, evidence, self.max_evidence)
         content: list[dict[str, Any]] = [
             {
                 "type": "document",
@@ -310,13 +337,8 @@ class ClaudeAgentModel:
             }
             for item in ordered
         ]
-        outline = "\n".join(
-            f"- {result.id} ({result.tool}): {result.text}\n  "
-            + (f"Found: {result.finding}" if result.status == "answered" else f"Nothing usable found: {result.reason}")
-            for result in results
-        )
         content.append(
-            {"type": "text", "text": f"Question: {question}\n\nSub-questions and what each found:\n{outline}"}
+            {"type": "text", "text": f"Question: {question}\n\nSub-questions and what each found:\n{describe_results(results)}"}
         )
         params: dict[str, Any] = {
             "model": self.model,

@@ -343,14 +343,25 @@ def slow_grader(spans):
 
 
 def test_independent_sub_questions_run_in_parallel(rag, database):
-    spans = []
-    answer = metered_agent(rag, database, grade=slow_grader(spans)).research(TWO_PART)
+    import threading
+
+    # Each grade waits at a barrier for the other. That only works if both branches are
+    # running at the same time: run one after the other, the first would wait alone and the
+    # barrier would time out. Unlike comparing timestamps, this does not depend on how
+    # fast or loaded the machine is.
+    barrier = threading.Barrier(2, timeout=60)
+    threads = set()
+
+    def grade(self, sub_question, call, evidence):
+        threads.add(threading.get_ident())
+        barrier.wait()
+        return HeuristicAgentModel.grade(self, sub_question, call, evidence)[0], CALL_USAGE
+
+    answer = metered_agent(rag, database, grade=grade).research(TWO_PART)
 
     first, second = answer.plan.sub_questions
     assert not first.depends_on and not second.depends_on
-    # Both sub-questions were graded at the same time, on different threads.
-    (_, a_start, a_end, a_thread), (_, b_start, b_end, b_thread) = sorted(spans, key=lambda s: s[1])
-    assert b_start < a_end and a_thread != b_thread
+    assert len(threads) == 2 and not barrier.broken
     # Both ran in the first wave, and results come back in plan order whatever finished first.
     assert {step.wave for step in answer.trace if step.sub_question} == {1}
     assert [r.id for r in answer.sub_questions] == ["q1", "q2"]

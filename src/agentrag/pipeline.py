@@ -251,8 +251,13 @@ def build_generator(kind: str | None = None) -> Generator:
     and ``AGENTRAG_FALLBACKS``.
     """
     kind = (kind or os.environ.get("AGENTRAG_GENERATOR") or "auto").lower()
-    if kind not in {"auto", "claude", "extractive"}:
-        raise ValueError(f"Unknown generator '{kind}'. Use auto, claude or extractive.")
+    if kind not in {"auto", "claude", "gemini", "extractive"}:
+        raise ValueError(f"Unknown generator '{kind}'. Use auto, claude, gemini or extractive.")
+    if kind == "gemini":
+        # Only when asked for by name: see agentrag.gemini.
+        from .gemini import GeminiGenerator
+
+        return GeminiGenerator()
     has_credential = bool(
         os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
     )

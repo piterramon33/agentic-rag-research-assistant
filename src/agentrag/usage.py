@@ -21,6 +21,9 @@ PRICES: dict[str, tuple[float, float, float]] = {
     "claude-opus-5-5": (4.00, 20.00, 0.20),
     "claude-sonnet-5-5": (2.00, 10.00, 0.10),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
+    # Gemini paid-tier list prices from https://ai.google.dev/gemini-api/docs/pricing, read
+    # 2026-12-20. Output includes thinking tokens. The free tier is not charged at all.
+    "gemini-3.5-flash-lite": (0.30, 2.50, 0.03),
 }
 # Writing to the prompt cache costs more than a plain input token; reading costs less.
 CACHE_WRITE_MULTIPLIER = 1.25

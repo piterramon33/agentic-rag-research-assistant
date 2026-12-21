@@ -92,6 +92,21 @@ Everything above works with no API key. To put Claude in the loop:
 export ANTHROPIC_API_KEY=...        # PowerShell: $env:ANTHROPIC_API_KEY = "..."
 ```
 
+Or Gemini, through Google's OpenAI-compatible endpoint. It is only used when you name it:
+
+```bash
+pip install -e ".[gemini]"
+export GEMINI_API_KEY=...
+agentrag research "What is the unit cost of the first-line drug for type 2 diabetes?" \
+    --agent-model gemini --generator gemini --trace
+```
+
+That endpoint has no native citations, so Gemini returns each statement with the ids of
+its sources and a word-for-word quote from them. Both are checked: an unknown id is dropped,
+and a quote that does not appear in the cited source is dropped with a warning. A citation
+can still point at the right source for the wrong reason, which Claude's native citations
+rule out.
+
 ## How it works
 
 ```mermaid
@@ -218,6 +233,60 @@ agent` and `--mode baseline` force either path.
 
 `agentrag compare` runs 33 questions with known answers (`data/eval/questions.json`) through
 three systems: the single-pass baseline, the agent on every question, and the gated mix.
+
+### Measured live, with Gemini
+
+The same 33 questions, with a language model in every role: `gemini-3.5-flash-lite` planned,
+wrote the queries and SQL, graded the evidence and wrote the answers, for both the agent and
+the single-pass baseline. Every one of the 66 runs completed, with no failed model call. Full
+report: [docs/comparison-gemini.md](docs/comparison-gemini.md).
+
+| System | Held-out | Dev | Multi-hop | Steps | Retries | Tokens | Cost | Latency (mean) |
+|---|---|---|---|---|---|---|---|---|
+| Single pass | 8/16 | 9/17 | 5/13 | 1.7 | 0 | 1,270 | $0.0013 | 4.2 s |
+| Agent, always | **13/16** | **17/17** | **13/13** | 5.7 | 10 | 4,612 | $0.0040 | 17.2 s |
+| Gated | **13/16** | **17/17** | **13/13** | 5.2 | 9 | 4,160 | $0.0036 | 15.1 s |
+
+Per question, on average. Cost is at Google's paid list price (input $0.30, output $2.50 per
+million tokens, thinking included); on the free tier the run cost nothing.
+
+| Category (all 33) | Single pass | Agent | Gated |
+|---|---|---|---|
+| Single-hop | 5/6 | 5/6 | 5/6 |
+| Multi-hop, two documents | 5/6 | 6/6 | 6/6 |
+| Multi-hop, documents + database | 0/7 | 7/7 | 7/7 |
+| Database only | 0/3 | 2/3 | 2/3 |
+| Vocabulary mismatch (needs a retry) | 1/5 | 4/5 | 4/5 |
+| Out of scope (must abstain) | 6/6 | 6/6 | 6/6 |
+
+What it shows:
+
+- **On multi-hop questions the agent beat the single pass, 13/13 against 5/13, at 3.0 times
+  the cost and 4.0 times the wait.** The single pass, with the same model, answered most
+  two-document questions (5/6) but none of the ten that needed the database. In nine it
+  abstained, which is the right thing to do when the evidence is not there; in the tenth it
+  named the drug class but not the drugs on the formulary.
+- **The gate kept the agent's accuracy and cut its cost to 2.7 times the baseline**, by
+  sending 7 of the 33 questions down the single pass. This set is mostly hard questions; with
+  more simple ones the gate would save more.
+- **Both systems abstained on all six out-of-scope questions**, including the two the offline
+  stand-in got wrong (the heparin stock and sepsis in children). A model as the grader reads
+  "the database holds no heparin" where word matching could not.
+- **The retry loop did real work**: 10 rewritten queries over 33 questions, against 4 offline.
+  The vocabulary-mismatch questions went from 1/5 in a single pass to 4/5.
+- **The agent's three misses do not hold up as model errors.** Asked again, two came back
+  right (that an ACE inhibitor must not be combined with an ARB; who approves semaglutide and
+  what it costs). The model varies from run to run, so a difference of one or two questions
+  between systems is within the noise of a single run. The third is the grader's mistake: the
+  answer says the target should be "individualized", and string matching wanted
+  "individualize". The grader was left as it was rather than changed after seeing results.
+- **Latency is high in absolute terms** because this machine was heavily loaded during the
+  run; the ratios between systems are the comparison to read. Retries add to the agent's
+  wait: each one is a rewrite, a retrieval and another grade.
+- **Gemini is not Claude.** These are the first live numbers for this loop, and the prompts
+  were not tuned on them. Claude, with its native citations, has not been run live yet.
+
+### Measured offline, with the rule-based stand-in
 
 **These numbers are from the offline mode**: a rule-based stand-in drives the agent and the
 baseline quotes sentences verbatim. No language model was called, so tokens and cost are
@@ -353,8 +422,11 @@ Set these in the environment; `.env.example` lists them all.
 | Variable | Default | Meaning |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | unset | Puts Claude in the loop |
-| `AGENTRAG_AGENT_MODEL` | `auto` | Who plans and grades: `auto`, `claude` or `heuristic` |
-| `AGENTRAG_GENERATOR` | `auto` | Who writes single-pass answers: `auto`, `claude` or `extractive` |
+| `AGENTRAG_AGENT_MODEL` | `auto` | Who plans and grades: `auto`, `claude`, `gemini` or `heuristic` |
+| `AGENTRAG_GENERATOR` | `auto` | Who writes single-pass answers: `auto`, `claude`, `gemini` or `extractive` |
+| `GEMINI_API_KEY` | unset | Key for Gemini, used only when `gemini` is chosen above |
+| `AGENTRAG_GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model id |
+| `AGENTRAG_GEMINI_EFFORT` | `medium` | Gemini's reasoning effort for the answer |
 | `AGENTRAG_MODEL` | `claude-opus-5-5` | Claude model id |
 | `AGENTRAG_PLAN_EFFORT` / `AGENTRAG_STEP_EFFORT` / `AGENTRAG_EFFORT` | `medium` / `low` / `high` | Reasoning effort for planning, for per-step calls, and for the answer |
 | `AGENTRAG_FALLBACKS` | `on` | Retry on the model's default fallback if a safety filter declines |
@@ -365,13 +437,14 @@ Set these in the environment; `.env.example` lists them all.
 | `AGENTRAG_EMBEDDER` | `none` | `fastembed` adds local dense retrieval (`pip install "agentrag[dense]"`) |
 | `AGENTRAG_VECTOR_DB` | `none` | `qdrant` keeps vectors in an embedded Qdrant collection (`pip install "agentrag[vector]"`) |
 
-Web search needs `pip install "agentrag[web]"`.
+Web search needs `pip install "agentrag[web]"`, and Gemini `pip install "agentrag[gemini]"`.
 
 ## Privacy
 
 - Offline (no key, web off) nothing leaves the machine.
 - With Claude enabled, the question, the sub-questions and the retrieved evidence, including
-  database rows, are sent to the Anthropic API.
+  database rows, are sent to the Anthropic API. With Gemini, the same goes to Google; on
+  Gemini's free tier, Google may use it to improve its products.
 - With web search enabled, the search queries are sent to Tavily. A query can contain terms
   taken from the question or from an earlier finding.
 - **Do not put patient-identifiable information in questions** unless your agreements with
@@ -380,10 +453,10 @@ Web search needs `pip install "agentrag[web]"`.
 
 ## Limitations
 
-- **Nothing here has been run against the live Claude or Tavily APIs.** The Claude path is
-  tested against a fake client (request shape, structured outputs, citation parsing,
-  refusals, pricing) and the web tool against a fake Tavily client. The prompts have not
-  been tuned on real model output.
+- **Claude and Tavily have not been run live.** The Claude path is tested against a fake
+  client (request shape, structured outputs, citation parsing, refusals, pricing) and the web
+  tool against a fake Tavily client. The live numbers above come from Gemini, with the same
+  prompts. Those prompts were written once and have not been tuned on any model's output.
 - **The offline model is a stand-in.** It splits questions only at "and" or a question
   mark, rewrites queries from a 12-entry synonym table, and writes SQL as a `WHERE` filter
   on values it recognizes. It exists so the loop can be run, tested and demonstrated without
@@ -402,7 +475,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-103 tests, all offline: no network and no API key. The 3 that use the real `fastembed` model
+109 tests, all offline: no network and no API key. The 3 that use the real `fastembed` model
 are skipped unless `agentrag[dense]` is installed and the model is already on disk, so CI
 skips them.
 

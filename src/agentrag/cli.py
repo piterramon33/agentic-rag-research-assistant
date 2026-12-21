@@ -225,7 +225,7 @@ def main(argv: list[str] | None = None) -> None:
     ask.add_argument("--top-k", type=int, default=6, help="passages to retrieve")
     ask.add_argument("--doc-type", action="append", choices=[t.value for t in DocType])
     ask.add_argument("--min-year", type=int, help="ignore sources older than this year")
-    ask.add_argument("--generator", choices=["auto", "claude", "extractive"])
+    ask.add_argument("--generator", choices=["auto", "claude", "gemini", "extractive"])
     ask.add_argument("--json", action="store_true", help="print the full response as JSON")
     ask.set_defaults(run=_cmd_ask)
 
@@ -237,9 +237,9 @@ def main(argv: list[str] | None = None) -> None:
     def agent_options(command: argparse.ArgumentParser) -> None:
         defaults = Limits()
         command.add_argument("--db", type=Path, default=None, help=f"database file (default: {DEFAULT_DB_PATH})")
-        command.add_argument("--agent-model", choices=["auto", "claude", "heuristic"],
+        command.add_argument("--agent-model", choices=["auto", "claude", "gemini", "heuristic"],
                              help="who plans and grades (default: claude when a key is set)")
-        command.add_argument("--generator", choices=["auto", "claude", "extractive"],
+        command.add_argument("--generator", choices=["auto", "claude", "gemini", "extractive"],
                              help="who writes single-pass answers")
         command.add_argument("--web", action="store_true",
                              help="allow web search (sends sub-queries to Tavily; needs TAVILY_API_KEY)")

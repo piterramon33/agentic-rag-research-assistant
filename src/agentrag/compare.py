@@ -66,6 +66,12 @@ class Row(BaseModel):
     cost_usd: float
     latency_s: float
     stopped_by: str | None = None
+    # A model call failed (quota, rate limit, outage) and the answer was degraded by it.
+    model_error: bool = False
+    # The answer as given and the kinds of source it cited, so it can be graded again
+    # without asking again.
+    answer: str = ""
+    cited_kinds: list[str] = Field(default_factory=list)
 
 
 class Summary(BaseModel):
@@ -171,8 +177,16 @@ def run_comparison(
         agent.ask(questions[0].question, mode="agent", limits=limits)
 
     rows: list[Row] = []
+    by_mode = {mode: system for system, mode in systems.items()}
     for system, mode in systems.items():
         for question in questions:
+            if mode == "auto" and {"baseline", "agent"} <= by_mode.keys():
+                # The gated system answers exactly as the path the gate picks would, so reuse
+                # that answer instead of paying for it twice. The gate itself is free.
+                chosen = by_mode["agent" if agent.gate(question.question).use_agent else "baseline"]
+                source = next(r for r in rows if r.system == chosen and r.question_id == question.id)
+                rows.append(source.model_copy(update={"system": system}))
+                continue
             answer = agent.ask(question.question, mode=mode, limits=limits)
             correct, reason = grade(question, answer)
             m = answer.metrics
@@ -184,10 +198,28 @@ def run_comparison(
                     steps=m.steps, retries=m.retries, input_tokens=m.input_tokens,
                     output_tokens=m.output_tokens, cost_usd=m.cost_usd, latency_s=m.latency_s,
                     stopped_by=m.stopped_by,
+                    model_error=m.stopped_by == "model_error" or any(
+                        "model call failed" in w or "verbatim excerpts instead" in w for w in answer.warnings
+                    ),
+                    answer=answer.text(),
+                    cited_kinds=sorted({c.kind for c in answer.citations}),
                 )
             )
 
     notes: list[str] = []
+    # Gated rows are copies, so count each failed call once.
+    failed = [r for r in rows if r.model_error and systems[r.system] != "auto"]
+    if failed:
+        notes.append(
+            f"{len(failed)} answer(s) were degraded by a failed model call (quota, rate limit or "
+            f"outage): {', '.join(f'{r.question_id} ({r.system})' for r in failed)}. They are graded "
+            "as given, so they count against the system that made them."
+        )
+    if "auto" in systems.values() and {"baseline", "agent"} <= by_mode.keys():
+        notes.append(
+            "The gated rows reuse the single-pass or agent answer the gate chose for each question; "
+            "they were not asked a second time."
+        )
     if agent.model.name == "heuristic":
         notes.append(
             "The agent ran on the offline heuristic model, not a language model. These numbers "

@@ -264,14 +264,19 @@ class ResearchAgent:
 
 
 def build_agent_model(kind: str | None, rag: SinglePassRAG) -> AgentModel:
-    """Choose the agent's model: ``claude``, ``heuristic``, or ``auto`` (the default).
+    """Choose the agent's model: ``claude``, ``gemini``, ``heuristic``, or ``auto`` (the default).
 
     ``auto`` uses Claude when an API credential is present and the ``anthropic`` package is
-    installed, and the offline heuristic otherwise.
+    installed, and the offline heuristic otherwise. Gemini is only used when asked for by
+    name, since its free tier may use what is sent to improve Google's products.
     """
     kind = (kind or os.environ.get("AGENTRAG_AGENT_MODEL") or "auto").lower()
-    if kind not in {"auto", "claude", "heuristic"}:
-        raise ValueError(f"Unknown agent model '{kind}'. Use auto, claude or heuristic.")
+    if kind not in {"auto", "claude", "gemini", "heuristic"}:
+        raise ValueError(f"Unknown agent model '{kind}'. Use auto, claude, gemini or heuristic.")
+    if kind == "gemini":
+        from .gemini import GeminiAgentModel
+
+        return GeminiAgentModel()
     has_credential = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
     if kind == "heuristic" or (kind == "auto" and not has_credential):
         return HeuristicAgentModel(rag.retriever.term_weights)

@@ -27,6 +27,8 @@ dependencies = [
 [project.optional-dependencies]
 # Claude as the planner, grader and writer. Without it the agent runs on an offline heuristic.
 llm = ["anthropic>=2.14"]
+# Gemini through Google's OpenAI-compatible endpoint, as an alternative to Claude.
+gemini = ["openai>=2.0"]
 # Web search tool. Sends sub-queries to Tavily, so it stays off unless you opt in.
 web = ["tavily-python>=0.7"]
 # Keep passage vectors in an embedded Qdrant collection instead of a Python list.
@@ -39,6 +41,7 @@ dev = [
     "anthropic>=2.14",
     "tavily-python>=0.7",
     "qdrant-client>=1.15",
+    "openai>=2.0",
 ]
 
 [project.scripts]
