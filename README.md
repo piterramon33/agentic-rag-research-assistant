@@ -353,11 +353,30 @@ not return in its top 4 at all now find it, at ranks 4 and 3 (`tests/test_dense.
 | How soon should antimicrobials be started in a septic patient? | First Hour | not in top 4 | rank 4 |
 | Which kidney labs are needed after starting an angiotensin receptor blocker? | Monitoring | not in top 4 | rank 3 |
 
-Run end to end, the hybrid scores are identical to the table above
-([docs/comparison-offline-hybrid.md](docs/comparison-offline-hybrid.md)). The offline grader
+Offline, end to end, the hybrid scores are identical to the table above
+([docs/comparison-offline-hybrid.md](docs/comparison-offline-hybrid.md)): the offline grader
 judges evidence by shared words, so it gives no credit to a passage that says the same thing
-in other words. A language model as the grader removes that bottleneck; whether the better
-retrieval then shows up in the answers has not been measured.
+in other words.
+
+With Gemini as the grader and writer, it does show up, in one run
+([docs/comparison-gemini-hybrid.md](docs/comparison-gemini-hybrid.md)) set against the three
+lexical runs above:
+
+| Correct answers (of 33) | Lexical, runs 1–3 | Hybrid, one run |
+|---|---|---|
+| Single pass, all | 17, 18, 19 | 21 |
+| Single pass, vocabulary mismatch (of 5) | 1, 1, 2 | **5** |
+| Agent, all | 30, 29, 32 | 32 |
+| Agent, vocabulary mismatch (of 5) | 4, 3, 4 | 4 |
+
+Semantic retrieval gives the single pass what the agent gets from rewriting its queries: the
+paraphrased questions go from 1 or 2 of 5 to 5 of 5, well outside the run-to-run spread. It
+also cost more per question ($0.0020 against $0.0014), because more relevant passages were
+sent to the model. The agent barely moves, since its retries already closed that gap. So the
+two fixes overlap: a team that only needs paraphrase handling can get it from embeddings
+without paying for the agent, and still needs the agent for questions that span the
+documents and the database (0 of 10 for the single pass, hybrid or not). One hybrid run is
+not enough to say more than that.
 
 ### Measuring it with Claude
 
