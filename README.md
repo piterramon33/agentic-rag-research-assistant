@@ -238,53 +238,54 @@ three systems: the single-pass baseline, the agent on every question, and the ga
 
 The same 33 questions, with a language model in every role: `gemini-3.5-flash-lite` planned,
 wrote the queries and SQL, graded the evidence and wrote the answers, for both the agent and
-the single-pass baseline. Every one of the 66 runs completed, with no failed model call. Full
-report: [docs/comparison-gemini.md](docs/comparison-gemini.md).
+the single-pass baseline. The whole comparison was run three times, because the model does
+not answer the same way twice. Each cell is the mean of the three runs, with the lowest and
+highest run in brackets where they differ. Reports for each run:
+[run 1](docs/comparison-gemini-run1.md), [run 2](docs/comparison-gemini-run2.md),
+[run 3](docs/comparison-gemini-run3.md).
 
-| System | Held-out | Dev | Multi-hop | Steps | Retries | Tokens | Cost | Latency (mean) |
-|---|---|---|---|---|---|---|---|---|
-| Single pass | 8/16 | 9/17 | 5/13 | 1.7 | 0 | 1,270 | $0.0013 | 4.2 s |
-| Agent, always | **13/16** | **17/17** | **13/13** | 5.7 | 10 | 4,612 | $0.0040 | 17.2 s |
-| Gated | **13/16** | **17/17** | **13/13** | 5.2 | 9 | 4,160 | $0.0036 | 15.1 s |
+| System | Held-out (of 16) | Dev (of 17) | Multi-hop (of 13) | Steps | Tokens | Cost |
+|---|---|---|---|---|---|---|
+| Single pass | 8.7 (8–9) | 9.3 (9–10) | 5.0 | 1.7 | 1,311 | $0.0014 |
+| Agent, always | **14.0 (13–15)** | **16.3 (15–17)** | **12.3 (11–13)** | 5.6 | 4,489 | $0.0038 |
+| Gated | **14.0 (13–15)** | **16.3 (15–17)** | **12.3 (11–13)** | 5.0 | 3,990 | $0.0034 |
 
-Per question, on average. Cost is at Google's paid list price (input $0.30, output $2.50 per
-million tokens, thinking included); on the free tier the run cost nothing.
+Steps, tokens and cost are per question. Cost is at Google's paid list price (input $0.30,
+output $2.50 per million tokens, thinking included); on the free tier the runs cost nothing.
 
-| Category (all 33) | Single pass | Agent | Gated |
+| Category (correct in run 1, 2, 3) | Single pass | Agent | Gated |
 |---|---|---|---|
-| Single-hop | 5/6 | 5/6 | 5/6 |
-| Multi-hop, two documents | 5/6 | 6/6 | 6/6 |
-| Multi-hop, documents + database | 0/7 | 7/7 | 7/7 |
-| Database only | 0/3 | 2/3 | 2/3 |
-| Vocabulary mismatch (needs a retry) | 1/5 | 4/5 | 4/5 |
-| Out of scope (must abstain) | 6/6 | 6/6 | 6/6 |
+| Single-hop (of 6) | 5, 6, 6 | 5, 6, 6 | 5, 6, 6 |
+| Multi-hop, two documents (of 6) | 5, 5, 5 | 6, 5, 6 | 6, 5, 6 |
+| Multi-hop, documents + database (of 7) | 0, 0, 0 | 7, 6, 7 | 7, 6, 7 |
+| Database only (of 3) | 0, 0, 0 | 2, 3, 3 | 2, 3, 3 |
+| Vocabulary mismatch, needs a retry (of 5) | 1, 1, 2 | 4, 3, 4 | 4, 3, 4 |
+| Out of scope, must abstain (of 6) | 6, 6, 6 | 6, 6, 6 | 6, 6, 6 |
 
 What it shows:
 
-- **On multi-hop questions the agent beat the single pass, 13/13 against 5/13, at 3.0 times
-  the cost and 4.0 times the wait.** The single pass, with the same model, answered most
-  two-document questions (5/6) but none of the ten that needed the database. In nine it
-  abstained, which is the right thing to do when the evidence is not there; in the tenth it
-  named the drug class but not the drugs on the formulary.
-- **The gate kept the agent's accuracy and cut its cost to 2.7 times the baseline**, by
-  sending 7 of the 33 questions down the single pass. This set is mostly hard questions; with
-  more simple ones the gate would save more.
-- **Both systems abstained on all six out-of-scope questions**, including the two the offline
-  stand-in got wrong (the heparin stock and sepsis in children). A model as the grader reads
-  "the database holds no heparin" where word matching could not.
-- **The retry loop did real work**: 10 rewritten queries over 33 questions, against 4 offline.
-  The vocabulary-mismatch questions went from 1/5 in a single pass to 4/5.
-- **The agent's three misses do not hold up as model errors.** Asked again, two came back
-  right (that an ACE inhibitor must not be combined with an ARB; who approves semaglutide and
-  what it costs). The model varies from run to run, so a difference of one or two questions
-  between systems is within the noise of a single run. The third is the grader's mistake: the
-  answer says the target should be "individualized", and string matching wanted
-  "individualize". The grader was left as it was rather than changed after seeing results.
-- **Latency is high in absolute terms** because this machine was heavily loaded during the
-  run; the ratios between systems are the comparison to read. Retries add to the agent's
-  wait: each one is a rewrite, a retrieval and another grade.
-- **Gemini is not Claude.** These are the first live numbers for this loop, and the prompts
-  were not tuned on them. Claude, with its native citations, has not been run live yet.
+- **On multi-hop questions the agent beat the single pass in every run, 12.3 of 13 against 5,
+  at 2.4 to 3.0 times the cost.** The single pass, with the same model, answered most
+  two-document questions but none of the ten that needed the database. Mostly it abstained,
+  which is the right thing to do when the evidence is not there.
+- **The gate kept the agent's accuracy and cut the extra cost**, to 2.1 to 2.7 times the
+  baseline, by sending 7 of the 33 questions down the single pass. This set is mostly hard
+  questions; with more simple ones the gate would save more.
+- **Both systems abstained on all six out-of-scope questions in all three runs**, including
+  the two the offline stand-in got wrong (the heparin stock and sepsis in children).
+- **The retry loop did real work**: 9 to 11 rewritten queries per run, against 4 offline. The
+  vocabulary-mismatch questions went from 1 or 2 of 5 in a single pass to 3 or 4.
+- **The runs differ by about two questions.** Five of the agent's questions came out right in
+  some runs and wrong in others; two of those were run 2's two failed model calls. Only one
+  question was wrong in every run, and that one is the grader's mistake: the answer says the
+  target should be "individualized", and string matching wanted "individualize". The grader
+  was left as it was rather than changed after seeing results.
+- **Latency is not reported**, because it did not hold still. The single pass averaged 4 s
+  per question in one run and 24 s in another, on a machine that was overloaded and waiting
+  on rate limits; the agent's slowdown over it ranged from 1.0 to 4.0 times. The agent makes
+  about three times as many calls, and most of its time is spent waiting on them.
+- **Gemini is not Claude.** The prompts were not tuned on these runs. Claude, with its native
+  citations, has not been run live yet.
 
 ### Measured offline, with the rule-based stand-in
 
