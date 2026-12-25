@@ -280,6 +280,14 @@ What it shows:
   question was wrong in every run, and that one is the grader's mistake: the answer says the
   target should be "individualized", and string matching wanted "individualize". The grader
   was left as it was rather than changed after seeing results.
+- **A second grader, a model reading for meaning, agrees with the string grader on 288 of the
+  295 answers it graded** (runs 2 and 3 and the hybrid run; 2 more hit a rate limit). All 7
+  disagreements go one way, and on reading them the model was right every time: three
+  distinct answers said "individualized" and one said "ACE inhibitors", which string
+  matching rejected. It never passed an answer that was wrong. So the string counts above
+  understate the agent by about one question per run, and change none of the comparisons.
+  The model grader is `agentrag/judge.py`; it is also `gemini-3.5-flash-lite`, the model
+  that wrote the answers, which is a reason to keep checking its disagreements by hand.
 - **Latency is not reported**, because it did not hold still. The single pass averaged 4 s
   per question in one run and 24 s in another, on a machine that was overloaded and waiting
   on rate limits; the agent's slowdown over it ranged from 1.0 to 4.0 times. The agent makes
